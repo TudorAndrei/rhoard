@@ -1,0 +1,440 @@
+#!/usr/bin/env bun
+
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+
+const DEFAULT_OUTPUT_DIR = "knowledge/articles";
+const DEFAULT_PAGE_SIZE = 100;
+const DEFAULT_CHUNK_SIZE = 50;
+
+function parseArgs(argv) {
+  const args = {
+    configPath: "rehoard.config.json",
+    pm2Hold: false,
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+
+    if (arg === "--config") {
+      args.configPath = argv[i + 1] ?? args.configPath;
+      i += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--config=")) {
+      args.configPath = arg.slice("--config=".length);
+      continue;
+    }
+
+    if (arg === "--pm2-hold") {
+      args.pm2Hold = true;
+      continue;
+    }
+  }
+
+  return args;
+}
+
+function trimSlash(url) {
+  return url.replace(/\/+$/, "");
+}
+
+async function loadConfig(configPath) {
+  const content = await readFile(configPath, "utf8");
+  const json = JSON.parse(content);
+  const readeck = json.readeck ?? json;
+
+  const baseUrl = String(readeck.baseUrl ?? readeck.url ?? "").trim();
+  const apiKey = String(readeck.apiKey ?? readeck.token ?? "").trim();
+
+  if (!baseUrl) {
+    throw new Error("Missing readeck.baseUrl in rehoard.config.json");
+  }
+
+  if (!apiKey) {
+    throw new Error("Missing readeck.apiKey in rehoard.config.json");
+  }
+
+  return {
+    baseUrl: trimSlash(baseUrl),
+    apiKey,
+    outputDir: path.resolve(process.cwd(), readeck.outputDir ?? DEFAULT_OUTPUT_DIR),
+    pageSize: Number(readeck.pageSize ?? DEFAULT_PAGE_SIZE) || DEFAULT_PAGE_SIZE,
+    chunkSize: Number(readeck.chunkSize ?? DEFAULT_CHUNK_SIZE) || DEFAULT_CHUNK_SIZE,
+  };
+}
+
+async function request(url, apiKey, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: "application/json",
+      ...(options.headers ?? {}),
+    },
+  });
+
+  if (response.ok) {
+    return response;
+  }
+
+  let details = "";
+  try {
+    details = (await response.text()).slice(0, 500);
+  } catch {
+    details = "";
+  }
+
+  throw new Error(`HTTP ${response.status} on ${url}${details ? `: ${details}` : ""}`);
+}
+
+async function listFavoriteIds(baseUrl, apiKey, pageSize) {
+  const ids = new Set();
+
+  let mode = "f";
+  let offset = 0;
+  let totalCount = null;
+
+  while (true) {
+    const query = new URLSearchParams();
+    query.set("limit", String(pageSize));
+    query.set("offset", String(offset));
+
+    if (mode === "f") {
+      query.set("f", "favorites");
+    } else {
+      query.set("is_marked", "true");
+    }
+
+    const url = `${baseUrl}/api/bookmarks?${query.toString()}`;
+    const response = await fetch(url, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json",
+      },
+    });
+
+    if (mode === "f" && (response.status === 400 || response.status === 404 || response.status === 422)) {
+      mode = "is_marked";
+      offset = 0;
+      totalCount = null;
+      continue;
+    }
+
+    if (!response.ok) {
+      let details = "";
+      try {
+        details = (await response.text()).slice(0, 500);
+      } catch {
+        details = "";
+      }
+
+      throw new Error(
+        `HTTP ${response.status} while listing favorites${details ? `: ${details}` : ""}`,
+      );
+    }
+
+    const page = await response.json();
+    if (!Array.isArray(page)) {
+      throw new Error("Unexpected bookmarks list response (expected array)");
+    }
+
+    const headerCount = Number(response.headers.get("Total-Count"));
+    if (Number.isFinite(headerCount) && headerCount >= 0) {
+      totalCount = headerCount;
+    }
+
+    for (const item of page) {
+      if (item && typeof item.id === "string" && item.id !== "") {
+        ids.add(item.id);
+      }
+    }
+
+    const count = page.length;
+    if (count === 0) {
+      break;
+    }
+
+    offset += count;
+
+    if (totalCount !== null && offset >= totalCount) {
+      break;
+    }
+
+    if (count < pageSize) {
+      break;
+    }
+  }
+
+  return [...ids];
+}
+
+function getBoundary(contentType) {
+  const match = /boundary=(?:"([^"]+)"|([^;]+))/i.exec(contentType);
+  if (!match) {
+    throw new Error("Missing multipart boundary in sync response");
+  }
+  return (match[1] ?? match[2]).trim();
+}
+
+function parseHeaders(block) {
+  const headers = {};
+  for (const line of block.split(/\r?\n/)) {
+    if (!line) {
+      continue;
+    }
+
+    const index = line.indexOf(":");
+    if (index < 1) {
+      continue;
+    }
+
+    const key = line.slice(0, index).trim().toLowerCase();
+    const value = line.slice(index + 1).trim();
+    headers[key] = value;
+  }
+
+  return headers;
+}
+
+function parseMultipartText(text, boundary) {
+  const marker = `--${boundary}`;
+  const chunks = text.split(marker);
+  const parts = [];
+
+  for (let chunk of chunks) {
+    if (!chunk || chunk === "--" || chunk === "--\r\n" || chunk === "--\n") {
+      continue;
+    }
+
+    chunk = chunk.replace(/^\r?\n/, "");
+    chunk = chunk.replace(/\r?\n$/, "");
+    if (chunk === "--") {
+      continue;
+    }
+
+    const splitIndex = chunk.indexOf("\r\n\r\n");
+    const separatorSize = splitIndex >= 0 ? 4 : 2;
+    const index = splitIndex >= 0 ? splitIndex : chunk.indexOf("\n\n");
+    if (index < 0) {
+      continue;
+    }
+
+    const headers = parseHeaders(chunk.slice(0, index));
+    const content = chunk.slice(index + separatorSize).replace(/\r?\n$/, "");
+    parts.push({ headers, content });
+  }
+
+  return parts;
+}
+
+function yamlQuote(value) {
+  const stringValue = String(value ?? "");
+  return `"${stringValue.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function toTag(value) {
+  return String(value ?? "")
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+/, "")
+    .replace(/-+$/, "");
+}
+
+function toDateOnly(value) {
+  const date = new Date(value ?? "");
+  if (Number.isNaN(date.getTime())) {
+    return new Date().toISOString().slice(0, 10);
+  }
+  return date.toISOString().slice(0, 10);
+}
+
+function stripLeadingFrontmatter(markdown) {
+  const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(markdown);
+  if (!match) {
+    return markdown;
+  }
+  return markdown.slice(match[0].length);
+}
+
+function withRehoardFrontmatter(entry) {
+  const info = entry.info ?? {};
+  const title = info.title || entry.id;
+  const type = info.type || info.document_type || "article";
+  const dateAdded = toDateOnly(info.created);
+  const source = info.url || "";
+  const author = Array.isArray(info.authors) && info.authors.length > 0
+    ? info.authors[0]
+    : (info.site_name || "");
+
+  const tags = Array.isArray(info.labels)
+    ? info.labels.map(toTag).filter((tag) => tag.length > 0)
+    : [];
+
+  const tagsLine = tags.length > 0 ? `[${tags.join(", ")}]` : "[]";
+  const body = stripLeadingFrontmatter(entry.markdown ?? "").replace(/^\s+/, "");
+
+  const frontmatter = [
+    "---",
+    `title: ${yamlQuote(title)}`,
+    `type: ${type}`,
+    `date_added: ${dateAdded}`,
+    `source: ${yamlQuote(source)}`,
+    `author: ${yamlQuote(author)}`,
+    `tags: ${tagsLine}`,
+    'via: "rehoard"',
+    "---",
+    "",
+  ].join("\n");
+
+  return `${frontmatter}${body}`;
+}
+
+async function syncChunk(baseUrl, apiKey, ids) {
+  const response = await request(`${baseUrl}/api/bookmarks/sync`, apiKey, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "multipart/mixed",
+    },
+    body: JSON.stringify({
+      id: ids,
+      with_json: true,
+      with_markdown: true,
+      with_html: false,
+      with_resources: false,
+      sort: ["updated"],
+    }),
+  });
+
+  const contentType = response.headers.get("content-type") ?? "";
+  const boundary = getBoundary(contentType);
+  const body = await response.text();
+  const parts = parseMultipartText(body, boundary);
+
+  const items = new Map();
+  for (const part of parts) {
+    const id = part.headers["bookmark-id"];
+    const type = part.headers.type;
+
+    if (!id || !type) {
+      continue;
+    }
+
+    let item = items.get(id);
+    if (!item) {
+      item = { id, info: null, markdown: null };
+      items.set(id, item);
+    }
+
+    if (type === "json") {
+      try {
+        item.info = JSON.parse(part.content);
+      } catch {
+        item.info = null;
+      }
+      continue;
+    }
+
+    if (type === "markdown") {
+      item.markdown = part.content;
+    }
+  }
+
+  return [...items.values()];
+}
+
+async function writeMarkdownFiles(outputDir, entries) {
+  await mkdir(outputDir, { recursive: true });
+
+  let written = 0;
+  let updated = 0;
+  let unchanged = 0;
+  let missing = 0;
+
+  for (const entry of entries) {
+    if (!entry.markdown) {
+      missing += 1;
+      continue;
+    }
+
+    const output = withRehoardFrontmatter(entry);
+    const content = output.endsWith("\n") ? output : `${output}\n`;
+    const filePath = path.join(outputDir, `${entry.id}.md`);
+
+    let current = null;
+    try {
+      current = await readFile(filePath, "utf8");
+    } catch {
+      current = null;
+    }
+
+    if (current === content) {
+      unchanged += 1;
+      continue;
+    }
+
+    await writeFile(filePath, content, "utf8");
+    written += 1;
+    if (current !== null) {
+      updated += 1;
+    }
+  }
+
+  return { written, updated, unchanged, missing };
+}
+
+function chunkArray(list, size) {
+  const chunks = [];
+  for (let i = 0; i < list.length; i += size) {
+    chunks.push(list.slice(i, i + size));
+  }
+  return chunks;
+}
+
+async function run() {
+  const args = parseArgs(process.argv.slice(2));
+  const config = await loadConfig(args.configPath);
+
+  const favoriteIds = await listFavoriteIds(config.baseUrl, config.apiKey, config.pageSize);
+  console.log(`favorites=${favoriteIds.length}`);
+
+  if (favoriteIds.length === 0) {
+    console.log("No favorite articles found");
+    return;
+  }
+
+  const chunks = chunkArray(favoriteIds, config.chunkSize);
+  let totalWritten = 0;
+  let totalUpdated = 0;
+  let totalUnchanged = 0;
+  let totalMissing = 0;
+
+  for (const ids of chunks) {
+    const synced = await syncChunk(config.baseUrl, config.apiKey, ids);
+    const result = await writeMarkdownFiles(config.outputDir, synced);
+
+    totalWritten += result.written;
+    totalUpdated += result.updated;
+    totalUnchanged += result.unchanged;
+    totalMissing += result.missing;
+  }
+
+  console.log(
+    `written=${totalWritten} updated=${totalUpdated} unchanged=${totalUnchanged} missing_markdown=${totalMissing}`,
+  );
+  console.log(`output_dir=${config.outputDir}`);
+
+  if (args.pm2Hold) {
+    console.log("Holding process for PM2 cron_restart mode");
+    await new Promise(() => {});
+  }
+}
+
+run().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});

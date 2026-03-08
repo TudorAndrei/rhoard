@@ -1,0 +1,9 @@
+{
+  "readeck": {
+    "baseUrl": "https://readeck.example.com",
+    "apiKey": "replace-with-your-token",
+    "outputDir": "knowledge/articles",
+    "pageSize": 100,
+    "chunkSize": 50
+  }
+}
