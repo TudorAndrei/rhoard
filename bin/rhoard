@@ -9,7 +9,7 @@ const DEFAULT_CHUNK_SIZE = 50;
 
 function parseArgs(argv) {
   const args = {
-    configPath: "rehoard.config.json",
+    configPath: "rhoard.config.json",
     pm2Hold: false,
   };
 
@@ -49,11 +49,11 @@ async function loadConfig(configPath) {
   const apiKey = String(readeck.apiKey ?? readeck.token ?? "").trim();
 
   if (!baseUrl) {
-    throw new Error("Missing readeck.baseUrl in rehoard.config.json");
+    throw new Error("Missing readeck.baseUrl in rhoard.config.json");
   }
 
   if (!apiKey) {
-    throw new Error("Missing readeck.apiKey in rehoard.config.json");
+    throw new Error("Missing readeck.apiKey in rhoard.config.json");
   }
 
   return {
@@ -260,7 +260,7 @@ function stripLeadingFrontmatter(markdown) {
   return markdown.slice(match[0].length);
 }
 
-function withRehoardFrontmatter(entry) {
+function withRhoardFrontmatter(entry) {
   const info = entry.info ?? {};
   const title = info.title || entry.id;
   const type = info.type || info.document_type || "article";
@@ -285,7 +285,7 @@ function withRehoardFrontmatter(entry) {
     `source: ${yamlQuote(source)}`,
     `author: ${yamlQuote(author)}`,
     `tags: ${tagsLine}`,
-    'via: "rehoard"',
+    'via: "rhoard"',
     "---",
     "",
   ].join("\n");
@@ -361,7 +361,7 @@ async function writeMarkdownFiles(outputDir, entries) {
       continue;
     }
 
-    const output = withRehoardFrontmatter(entry);
+    const output = withRhoardFrontmatter(entry);
     const content = output.endsWith("\n") ? output : `${output}\n`;
     const filePath = path.join(outputDir, `${entry.id}.md`);
 

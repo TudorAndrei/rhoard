@@ -1,9 +1,9 @@
 {
-  "name": "rehoard",
+  "name": "rhoard",
   "version": "0.1.1",
   "private": true,
   "type": "module",
   "bin": {
-    "rehoard": "bin/rehoard"
+    "rhoard": "bin/rhoard"
   }
 }

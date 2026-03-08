@@ -1,9 +1,9 @@
 module.exports = {
   apps: [
     {
-      name: "rehoard",
-      script: "rehoard",
-      args: "--config ./rehoard.config.json --pm2-hold",
+      name: "rhoard",
+      script: "rhoard",
+      args: "--pm2-hold",
       interpreter: "bun",
       cwd: process.cwd(),
       cron_restart: "*/30 * * * *",
