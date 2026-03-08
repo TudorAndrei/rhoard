@@ -4,6 +4,6 @@
   "private": true,
   "type": "module",
   "bin": {
-    "rehoard": "./bin/rehoard"
+    "rehoard": "bin/rehoard"
   }
 }
