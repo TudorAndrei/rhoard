@@ -233,6 +233,28 @@ function toTag(value) {
     .replace(/-+$/, "");
 }
 
+function pickFileStem(entry, usedFileStems) {
+  const id = String(entry.id ?? "");
+  const title = entry.info && typeof entry.info.title === "string" ? entry.info.title : "";
+  const base = toTag(title) || toTag(id) || "article";
+
+  let stem = base;
+  const existing = usedFileStems.get(stem);
+  if (existing && existing !== id) {
+    const idSuffix = toTag(id) || "item";
+    stem = `${base}-${idSuffix}`;
+
+    let n = 2;
+    while (usedFileStems.has(stem) && usedFileStems.get(stem) !== id) {
+      stem = `${base}-${idSuffix}-${n}`;
+      n += 1;
+    }
+  }
+
+  usedFileStems.set(stem, id);
+  return stem;
+}
+
 function toDateOnly(value) {
   const date = new Date(value ?? "");
   if (Number.isNaN(date.getTime())) {
@@ -336,7 +358,7 @@ async function syncChunk(baseUrl, apiKey, ids) {
   return [...items.values()];
 }
 
-async function writeMarkdownFiles(outputDir, entries) {
+async function writeMarkdownFiles(outputDir, entries, usedFileStems) {
   await mkdir(outputDir, { recursive: true });
 
   let written = 0;
@@ -352,7 +374,8 @@ async function writeMarkdownFiles(outputDir, entries) {
 
     const output = withRhoardFrontmatter(entry);
     const content = output.endsWith("\n") ? output : `${output}\n`;
-    const filePath = path.join(outputDir, `${entry.id}.md`);
+    const fileStem = pickFileStem(entry, usedFileStems);
+    const filePath = path.join(outputDir, `${fileStem}.md`);
 
     let current = null;
     try {
@@ -403,6 +426,7 @@ async function run() {
   }
 
   const chunks = chunkArray(favoriteIds, config.chunkSize);
+  const usedFileStems = new Map();
   let totalWritten = 0;
   let totalUpdated = 0;
   let totalUnchanged = 0;
@@ -410,7 +434,7 @@ async function run() {
 
   for (const ids of chunks) {
     const synced = await syncChunk(config.baseUrl, config.apiKey, ids);
-    const result = await writeMarkdownFiles(config.outputDir, synced);
+    const result = await writeMarkdownFiles(config.outputDir, synced, usedFileStems);
 
     totalWritten += result.written;
     totalUpdated += result.updated;
