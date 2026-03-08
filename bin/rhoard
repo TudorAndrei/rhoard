@@ -11,6 +11,7 @@ function parseArgs(argv) {
   const args = {
     configPath: "rhoard.config.json",
     pm2Hold: false,
+    showVersion: false,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -31,9 +32,25 @@ function parseArgs(argv) {
       args.pm2Hold = true;
       continue;
     }
+
+    if (arg === "--version" || arg === "-v") {
+      args.showVersion = true;
+      continue;
+    }
   }
 
   return args;
+}
+
+async function getVersion() {
+  try {
+    const packageJson = JSON.parse(
+      await readFile(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    return String(packageJson.version ?? "unknown");
+  } catch {
+    return "unknown";
+  }
 }
 
 function trimSlash(url) {
@@ -91,8 +108,6 @@ async function request(url, apiKey, options = {}) {
 
 async function listFavoriteIds(baseUrl, apiKey, pageSize) {
   const ids = new Set();
-
-  let mode = "f";
   let offset = 0;
   let totalCount = null;
 
@@ -100,41 +115,10 @@ async function listFavoriteIds(baseUrl, apiKey, pageSize) {
     const query = new URLSearchParams();
     query.set("limit", String(pageSize));
     query.set("offset", String(offset));
-
-    if (mode === "f") {
-      query.set("f", "favorites");
-    } else {
-      query.set("is_marked", "true");
-    }
+    query.set("is_marked", "true");
 
     const url = `${baseUrl}/api/bookmarks?${query.toString()}`;
-    const response = await fetch(url, {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        Accept: "application/json",
-      },
-    });
-
-    if (mode === "f" && (response.status === 400 || response.status === 404 || response.status === 422)) {
-      mode = "is_marked";
-      offset = 0;
-      totalCount = null;
-      continue;
-    }
-
-    if (!response.ok) {
-      let details = "";
-      try {
-        details = (await response.text()).slice(0, 500);
-      } catch {
-        details = "";
-      }
-
-      throw new Error(
-        `HTTP ${response.status} while listing favorites${details ? `: ${details}` : ""}`,
-      );
-    }
+    const response = await request(url, apiKey, { method: "GET" });
 
     const page = await response.json();
     if (!Array.isArray(page)) {
@@ -147,7 +131,12 @@ async function listFavoriteIds(baseUrl, apiKey, pageSize) {
     }
 
     for (const item of page) {
-      if (item && typeof item.id === "string" && item.id !== "") {
+      if (
+        item
+        && typeof item.id === "string"
+        && item.id !== ""
+        && (item.is_marked === true || item.is_marked === 1)
+      ) {
         ids.add(item.id);
       }
     }
@@ -397,6 +386,12 @@ function chunkArray(list, size) {
 
 async function run() {
   const args = parseArgs(process.argv.slice(2));
+
+  if (args.showVersion) {
+    console.log(await getVersion());
+    return;
+  }
+
   const config = await loadConfig(args.configPath);
 
   const favoriteIds = await listFavoriteIds(config.baseUrl, config.apiKey, config.pageSize);

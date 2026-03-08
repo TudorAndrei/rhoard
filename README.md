@@ -6,7 +6,7 @@ Lean Bun CLI that pulls favorite (liked) articles from Readeck and writes markdo
 
 - Reads config from `rhoard.config.json` in current working directory
 - Authenticates with `Authorization: Bearer <token>`
-- Lists favorite bookmarks from `/api/bookmarks?f=favorites` (fallback to `is_marked=true` for compatibility)
+- Lists favorite bookmarks from `/api/bookmarks?is_marked=true`
 - Fetches full data from `/api/bookmarks/sync` using `with_markdown` and `with_json`
 - Saves markdown files as `<bookmark-id>.md` into `knowledge/articles`
 - Rewrites frontmatter to: `title`, `type`, `date_added`, `source`, `author`, `tags`, `via` (always `rhoard`)
@@ -31,6 +31,12 @@ Create `rhoard.config.json` from `rhoard.config.example.json`:
 
 ```bash
 rhoard
+```
+
+Version:
+
+```bash
+rhoard --version
 ```
 
 ## PM2 (cron_restart)
