@@ -4,5 +4,11 @@
   "type": "module",
   "bin": {
     "rhoard": "bin/rhoard"
-  }
+  },
+  "files": [
+    "bin",
+    "README.md",
+    "rhoard.config.example.json",
+    "pm2.rhoard.config.cjs"
+  ]
 }
