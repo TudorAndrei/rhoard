@@ -1,6 +1,6 @@
 {
   "name": "rhoard",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "type": "module",
   "bin": {
     "rhoard": "bin/rhoard"
