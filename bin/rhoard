@@ -9,9 +9,11 @@ const DEFAULT_CHUNK_SIZE = 50;
 
 function parseArgs(argv) {
   const args = {
+    command: null,
     configPath: "rhoard.config.json",
     pm2Hold: false,
     showVersion: false,
+    force: false,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -37,9 +39,54 @@ function parseArgs(argv) {
       args.showVersion = true;
       continue;
     }
+
+    if (arg === "--force" || arg === "-f") {
+      args.force = true;
+      continue;
+    }
+
+    if (!arg.startsWith("-") && args.command === null) {
+      args.command = arg;
+      continue;
+    }
   }
 
   return args;
+}
+
+const DEFAULT_CONFIG_CONTENT = `${JSON.stringify(
+  {
+    readeck: {
+      baseUrl: "https://readeck.example.com",
+      apiKey: "replace-with-your-token",
+      outputDir: DEFAULT_OUTPUT_DIR,
+      pageSize: DEFAULT_PAGE_SIZE,
+      chunkSize: DEFAULT_CHUNK_SIZE,
+    },
+  },
+  null,
+  2,
+)}\n`;
+
+async function initConfig(force) {
+  const resolved = path.resolve(process.cwd(), "rhoard.config.json");
+
+  if (!force) {
+    try {
+      await readFile(resolved, "utf8");
+      throw new Error(
+        `${resolved} already exists. Use --force to overwrite.`,
+      );
+    } catch (error) {
+      if (error && error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
+
+  await writeFile(resolved, DEFAULT_CONFIG_CONTENT, "utf8");
+  console.log(`wrote ${resolved}`);
+  console.log("Edit readeck.baseUrl and readeck.apiKey before running rhoard.");
 }
 
 async function getVersion() {
@@ -412,6 +459,11 @@ async function run() {
 
   if (args.showVersion) {
     console.log(await getVersion());
+    return;
+  }
+
+  if (args.command === "init") {
+    await initConfig(args.force);
     return;
   }
 
